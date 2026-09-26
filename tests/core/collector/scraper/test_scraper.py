@@ -3,7 +3,10 @@ from typing import Type
 from unittest import mock
 
 import pytest
+from playwright.sync_api import TimeoutError
 
+from vigilant.common.browser import OUTCOME_ERROR, OUTCOME_SUCCESS
+from vigilant.common.exceptions import LoginRejected
 from vigilant.core.collector.scraper.scraper import Scraper
 
 
@@ -38,3 +41,64 @@ def test_scrap(
     }
     mock_scraper_instance.navigate.assert_called_once()
     mock_scraper_instance.export.assert_called_once()
+
+
+def test_wait_for_login(
+    mock_scraper: Type[Scraper],
+    mock_page: mock.MagicMock,
+) -> None:
+    mock_page.wait_for_function.return_value.json_value.return_value = OUTCOME_SUCCESS
+
+    mock_scraper(mock_page)._wait_for_login(
+        "https://portal.example.com/home", error_text="datos incorrectos"
+    )
+
+    assert mock_page.wait_for_function.call_args.kwargs["arg"] == [
+        "https://portal.example.com/home",
+        "",
+        "datos incorrectos",
+    ]
+
+
+def test_wait_for_login_rejected(
+    mock_scraper: Type[Scraper],
+    mock_page: mock.MagicMock,
+) -> None:
+    mock_page.wait_for_function.return_value.json_value.return_value = OUTCOME_ERROR
+
+    with pytest.raises(LoginRejected) as rejection:
+        mock_scraper(mock_page)._wait_for_login(
+            "https://portal.example.com/home", error_text="datos incorrectos"
+        )
+
+    assert "datos incorrectos" in str(rejection.value)
+
+
+def test_wait_for_login_rejected_by_selector(
+    mock_scraper: Type[Scraper],
+    mock_page: mock.MagicMock,
+) -> None:
+    mock_page.url = "https://www.example.com/"
+    mock_page.wait_for_function.return_value.json_value.return_value = OUTCOME_ERROR
+
+    with pytest.raises(LoginRejected) as rejection:
+        mock_scraper(mock_page)._wait_for_login(
+            "https://portal.example.com/home",
+            error_selector="#login [role='alert']",
+        )
+
+    assert "https://www.example.com/" in str(rejection.value)
+
+
+def test_wait_for_login_timeout(
+    mock_scraper: Type[Scraper],
+    mock_page: mock.MagicMock,
+) -> None:
+    mock_page.locator.return_value.inner_text.return_value = "Hesitation is defeat!"
+    mock_page.wait_for_function.side_effect = TimeoutError("")
+
+    with pytest.raises(LoginRejected) as rejection:
+        mock_scraper(mock_page)._wait_for_login("https://portal.example.com/home")
+
+    mock_page.locator.assert_called_once_with("body")
+    assert "portal not reached" in str(rejection.value)
